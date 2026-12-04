@@ -290,3 +290,40 @@ it("avatar: the hint says a sandbox session is short and free, and where an Avat
   expect(screen.queryByText(/about a minute/i)).toBeNull();
   expect(screen.getByText(/only on browser calls/i)).toBeTruthy();
 });
+
+it("Flux can hand end-of-turn to Smart Turn (turncall#503), and back", () => {
+  const onSet = vi.fn();
+  const stt = { provider: "deepgram", model: "flux-general-en" };
+  const { rerender } = render(<TurnTaking cfg={{ stt, smart_turn_detection: false }} isS2S={false} editable onSet={onSet} />);
+  fireEvent.change(screen.getByLabelText(/who decides the caller has finished/i), { target: { value: "smart_turn" } });
+  expect(onSet).toHaveBeenCalledWith("stt", { ...stt, flux_turns: "smart_turn" });
+  // Smart Turn on Flux needs smart_turn_detection on: the false is removed.
+  expect(onSet).toHaveBeenCalledWith("smart_turn_detection", undefined);
+
+  rerender(<TurnTaking cfg={{ stt: { ...stt, flux_turns: "smart_turn" } }} isS2S={false} editable onSet={onSet} />);
+  expect(screen.getByLabelText(/smart turn wait/i)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/who decides the caller has finished/i), { target: { value: "flux" } });
+  expect(onSet).toHaveBeenLastCalledWith("stt", stt);
+});
+
+it("wait reassurance (turncall#505): on, an interval, and off removes the block", () => {
+  const onSet = vi.fn();
+  const { rerender } = render(<TurnTaking cfg={{}} isS2S={false} editable onSet={onSet} />);
+  fireEvent.click(screen.getByLabelText(/reassure a caller waiting/i));
+  expect(onSet).toHaveBeenLastCalledWith("wait_reassurance", { enabled: true });
+
+  rerender(<TurnTaking cfg={{ wait_reassurance: { enabled: true } }} isS2S={false} editable onSet={onSet} />);
+  type(/reassure every/i, "5");
+  expect(onSet).toHaveBeenLastCalledWith("wait_reassurance", { enabled: true, interval_secs: 5 });
+  fireEvent.click(screen.getByLabelText(/reassure a caller waiting/i));
+  expect(onSet).toHaveBeenLastCalledWith("wait_reassurance", undefined);
+});
+
+it("wait reassurance is offered on GPT-Live (a client delegate) but no other speech-to-speech model", () => {
+  const { rerender } = render(
+    <TurnTaking cfg={{ pipeline_mode: "s2s", s2s: { provider: "openai_live" } }} isS2S editable onSet={() => {}} />,
+  );
+  expect(screen.getByLabelText(/reassure a caller waiting/i)).toBeTruthy();
+  rerender(<TurnTaking cfg={{ pipeline_mode: "s2s", s2s: { provider: "google" } }} isS2S editable onSet={() => {}} />);
+  expect(screen.queryByLabelText(/reassure a caller waiting/i)).toBeNull();
+});

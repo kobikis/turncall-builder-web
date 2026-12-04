@@ -699,7 +699,9 @@ export default function ConfigTab({ section }: { section: SectionId }) {
         </div>
         <p className="hint">
           {customCount > 0 ? `${customCount} custom tool${customCount > 1 ? "s" : ""}. ` : ""}
-          Custom tools are edited in <strong>Advanced (JSON)</strong>.
+          Custom tools are edited in <strong>Advanced (JSON)</strong>. A slow one can take{" "}
+          <code>"execution_mode": "async"</code> (it keeps running while the caller talks) and{" "}
+          <code>"cancellable": true</code> (the agent can drop it when the caller changes their mind).
         </p>
       </>)}
 
