@@ -111,6 +111,14 @@ const speedHint = (provider: string, speed: unknown): string | undefined => {
     : `xAI accepts ${span}. Blank is 1.0.`;
 };
 
+// One of an S2S provider's catalogs; an unavailable one is empty (free text).
+const s2sCatalog = (provider: string, kind: "models" | "voices"): Promise<Opt[]> =>
+  api(`/providers/s2s/${provider}/${kind}`)
+    .then((r) => r.data[kind] || [])
+    .catch(() => []);
+
+const optValue = (o: Opt) => (typeof o === "string" ? o : o.value);
+
 const BUILTIN_TOOLS = ["end_call", "transfer_call", "send_dtmf", "do_not_call"];
 
 function PickField({ id, label, value, options, placeholder, onChange }: {
@@ -219,7 +227,7 @@ export default function ConfigTab({ section }: { section: SectionId }) {
   const S2S_HINTS: Record<string, { model: string; voice: string }> = {
     openai: { model: "gpt-realtime-2.1", voice: "alloy" },
     openai_live: { model: "gpt-live-1", voice: "alloy" },
-    google: { model: "models/gemini-3.1-flash-live-preview", voice: "Charon" },
+    google: { model: "gemini-3.8-live", voice: "Charon" },
     aws: { model: "amazon.nova-2-sonic-v1:0", voice: "matthew" },
     // Pinned, as TurnCall runs it, never xAI's moving `grok-voice-latest`.
     xai: { model: "grok-voice-3.0", voice: "eve" },
@@ -230,16 +238,41 @@ export default function ConfigTab({ section }: { section: SectionId }) {
   const s2sProvider = cfg.s2s?.provider || "openai";
   useEffect(() => {
     let ok = true;
-    api(`/providers/s2s/${s2sProvider}/models`)
-      .then((r) => ok && setS2sModels(r.data.models || []))
-      .catch(() => ok && setS2sModels([]));
-    api(`/providers/s2s/${s2sProvider}/voices`)
-      .then((r) => ok && setS2sVoices(r.data.voices || []))
-      .catch(() => ok && setS2sVoices([]));
+    s2sCatalog(s2sProvider, "models").then((m) => ok && setS2sModels(m));
+    s2sCatalog(s2sProvider, "voices").then((v) => ok && setS2sVoices(v));
     return () => {
       ok = false;
     };
   }, [s2sProvider]);
+
+  // A new S2S provider starts on its own model and voice. TurnCall passes an
+  // explicitly chosen one through untouched, so another provider's (Eleven
+  // Realtime's model sent to Gemini Live) fails the call before the greeting
+  // (#134). Both are dropped at once, so the draft never holds the old
+  // provider's; one the new provider lists is put back once its lists arrive,
+  // unless the provider changed again or a value was picked meanwhile.
+  const switchS2sProvider = (provider: string) => {
+    const { model, voice } = cfg.s2s || {};
+    patch((c) => {
+      // Only openai_live delegates; TurnCall refuses the block elsewhere.
+      const { delegation, model: _model, voice: _voice, ...rest } = c.s2s || {};
+      c.s2s = provider === "openai_live" && delegation
+        ? { ...rest, provider, delegation }
+        : { ...rest, provider };
+    });
+    if (!model && !voice) return;
+    Promise.all([s2sCatalog(provider, "models"), s2sCatalog(provider, "voices")]).then(([models, voices]) => {
+      const kept = {
+        ...(model && models.some((o) => optValue(o) === model) ? { model } : {}),
+        ...(voice && voices.some((o) => optValue(o) === voice) ? { voice } : {}),
+      };
+      if (Object.keys(kept).length === 0) return;
+      patch((c) => {
+        if (c.s2s?.provider !== provider) return;
+        c.s2s = { ...kept, ...c.s2s };
+      });
+    });
+  };
 
   // Fetch the STT model list live whenever the STT provider changes.
   const sttProvider = cfg.stt?.provider || "deepgram";
@@ -406,16 +439,7 @@ export default function ConfigTab({ section }: { section: SectionId }) {
                 id="cfg-s2s-p"
                 className="input"
                 value={cfg.s2s?.provider || "openai"}
-                onChange={(e) =>
-                  patch((c) => {
-                    // Only openai_live delegates; TurnCall refuses the block elsewhere.
-                    const { delegation, ...rest } = c.s2s || {};
-                    const provider = e.target.value;
-                    c.s2s = provider === "openai_live" && delegation
-                      ? { ...rest, provider, delegation }
-                      : { ...rest, provider };
-                  })
-                }
+                onChange={(e) => switchS2sProvider(e.target.value)}
               >
                 {providerOptions("s2s", providers.s2s)}
               </select>

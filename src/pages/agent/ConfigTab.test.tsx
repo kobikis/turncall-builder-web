@@ -26,6 +26,12 @@ vi.mock("../../api", () => ({
     if (catalogs && path === "/providers/stt/xai/models") {
       return { data: { models: ["grok-voice-transcribe-2.0"] } };
     }
+    if (catalogs && path === "/providers/s2s/google/models") {
+      return { data: { models: ["gemini-3.8-live", "shared-model"] } };
+    }
+    if (catalogs && path === "/providers/s2s/google/voices") {
+      return { data: { voices: [{ value: "Charon", label: "Charon" }, { value: "Puck", label: "Puck" }] } };
+    }
     if (catalogs && path === "/providers/tts/xai/voices") {
       return { data: { voices: [{ value: "eve", label: "Eve" }, { value: "rex", label: "Rex" }] } };
     }
@@ -40,6 +46,9 @@ vi.mock("../../auth", () => ({
 type Cfg = Record<string, any>;
 let draft: Cfg = {};
 let patched: Cfg | null = null; // the draft after the last edit
+// AgentPage's patch applies to the latest draft; on, an edit lands in `draft`
+// so a later one sees it (no re-render: the rendered draft stays the first).
+let liveDraft = false;
 vi.mock("./AgentPage", () => ({
   useAgent: () => ({
     agentId: "a1",
@@ -49,6 +58,7 @@ vi.mock("./AgentPage", () => ({
       const c = structuredClone(draft);
       fn(c);
       patched = c;
+      if (liveDraft) draft = c;
     },
     setDraft: () => {},
   }),
@@ -58,6 +68,7 @@ import ConfigTab from "./ConfigTab";
 
 beforeEach(() => {
   catalogs = false;
+  liveDraft = false;
   patched = null;
   draft = { pipeline_mode: "s2s", s2s: { provider: "xai" } };
 });
@@ -242,5 +253,80 @@ describe("speech-to-speech with Eleven Realtime", () => {
     draft = { pipeline_mode: "s2s", s2s: { provider: "xai" } };
     show();
     expect(screen.queryByLabelText("Turn eagerness")).toBeNull();
+  });
+});
+
+describe("switching the S2S provider (#134)", () => {
+  beforeEach(() => {
+    liveDraft = true;
+    draft = {
+      pipeline_mode: "s2s",
+      s2s: { provider: "elevenlabs", model: "eleven_realtime_v1_max", voice: "brian", temperature: 0.4 },
+    };
+  });
+
+  const switchTo = (provider: string) =>
+    fireEvent.change(screen.getByLabelText("S2S provider"), { target: { value: provider } });
+
+  it("drops Eleven Realtime's model and voice for Gemini Live", async () => {
+    catalogs = true;
+    show();
+    switchTo("google");
+    expect(draft.s2s).toEqual({ provider: "google", temperature: 0.4 });
+    // Once Gemini's lists arrive, still nothing of Eleven Realtime's.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft.s2s).toEqual({ provider: "google", temperature: 0.4 });
+    expect(JSON.stringify(draft)).not.toMatch(/eleven_|brian/);
+  });
+
+  it("drops them when the new provider's lists are unavailable", async () => {
+    show();
+    switchTo("google");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft.s2s).toEqual({ provider: "google", temperature: 0.4 });
+  });
+
+  it("keeps a model or voice the new provider offers", async () => {
+    catalogs = true;
+    draft = { pipeline_mode: "s2s", s2s: { provider: "elevenlabs", model: "shared-model", voice: "brian" } };
+    show();
+    switchTo("google");
+    await waitFor(() => expect(draft.s2s).toEqual({ provider: "google", model: "shared-model" }));
+  });
+
+  it("does not put a kept value back over a later pick, or onto another provider", async () => {
+    catalogs = true;
+    draft = { pipeline_mode: "s2s", s2s: { provider: "elevenlabs", model: "shared-model", voice: "Puck" } };
+    show();
+    switchTo("google");
+    draft = { ...draft, s2s: { ...draft.s2s, voice: "Charon" } }; // picked before the lists arrived
+    await waitFor(() => expect(draft.s2s.model).toBe("shared-model"));
+    expect(draft.s2s.voice).toBe("Charon");
+
+    cleanup();
+    draft = { pipeline_mode: "s2s", s2s: { provider: "elevenlabs", model: "shared-model" } };
+    show();
+    switchTo("google");
+    draft = { ...draft, s2s: { provider: "xai" } }; // switched again before Gemini's lists arrived
+    await new Promise((r) => setTimeout(r, 0));
+    expect(draft.s2s).toEqual({ provider: "xai" });
+  });
+
+  it("keeps openai_live's delegation, and drops it off openai_live", () => {
+    draft = { pipeline_mode: "s2s", s2s: { provider: "openai", delegation: { mode: "client" } } };
+    show();
+    switchTo("openai_live");
+    expect(draft.s2s).toEqual({ provider: "openai_live", delegation: { mode: "client" } });
+    cleanup();
+    show();
+    switchTo("xai");
+    expect(draft.s2s).toEqual({ provider: "xai" });
+  });
+
+  it("hints the Gemini Live model TurnCall runs by default", () => {
+    draft = { pipeline_mode: "s2s", s2s: { provider: "google" } };
+    show();
+    expect((screen.getByLabelText("S2S model") as HTMLInputElement).placeholder).toBe("gemini-3.8-live");
+    expect((screen.getByLabelText("Voice") as HTMLInputElement).placeholder).toBe("Charon");
   });
 });
